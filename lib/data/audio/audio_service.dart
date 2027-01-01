@@ -8,7 +8,6 @@ import 'package:just_audio/just_audio.dart' as just_audio;
 import '../../core/utils/debug_log.dart';
 import '../../domain/models/app_settings.dart';
 import '../../domain/models/song.dart';
-import '../storage/channel_language_learner.dart';
 import '../youtube/media_http.dart';
 import '../youtube/radio_service.dart';
 import '../youtube/youtube_audio_source.dart';
@@ -42,29 +41,20 @@ class AudioPlayerService {
     required YoutubeService youtubeService,
     just_audio.AudioPlayer? player,
     Future<void> Function(Song song)? onPlaybackStarted,
-    Future<Map<String, DateTime>> Function()? loadRecentPlayTimes,
-    ChannelLanguageLearner? channelLearner,
     ContentLanguageLoader? loadContentLanguage,
-    VideoMetadataFetcher? fetchVideoMetadata,
+    RadioPageFetcher? fetchRadioPage,
+    RadioFallbackFetcher? fetchRadioFallback,
   }) : _youtubeService = youtubeService,
        _player = player ?? just_audio.AudioPlayer(handleInterruptions: false),
        _onPlaybackStarted = onPlaybackStarted {
-    _radio = RadioService(
-      source: _youtubeService,
-      channelLearner: channelLearner,
-      loadContentLanguage: loadContentLanguage,
-    );
+    _radio = RadioService(source: _youtubeService);
     _ytMusicRadio = YtMusicRadioClient();
     _autoplay = RadioAutoplay(
       queue: _queue,
-      fetchPage: _ytMusicRadio.fetchPage,
-      fetchFallback: _radio.fetchRadio,
+      fetchPage: fetchRadioPage ?? _ytMusicRadio.fetchPage,
+      fetchFallback: fetchRadioFallback ?? _radio.fetchRadio,
       onQueueChanged: _emitQueue,
-      loadRecentPlayTimes: loadRecentPlayTimes,
-      channelLearner: channelLearner,
       loadContentLanguage: loadContentLanguage,
-      fetchVideoMetadata:
-          fetchVideoMetadata ?? _youtubeService.fetchVideoMetadata,
     );
     _errorSubscription = _player.errorStream.listen(_handlePlayerError);
     _processingSubscription = _player.processingStateStream.listen(
@@ -233,7 +223,7 @@ class AudioPlayerService {
     bool autoplayRelated = false,
   }) async {
     _consecutiveFailures = 0;
-    _recordSkipFeedback(_currentSong);
+    _recordPlaybackProgress(_currentSong);
     final start = resolveQueueStart(
       song,
       context: context,
@@ -278,11 +268,22 @@ class AudioPlayerService {
   Future<void> removeAt(int index) async {
     final wasCurrent = index == _queue.currentIndex;
     final wasPlaying = _shouldPlay;
-    _queue.removeAt(index);
+    final autoplayEnabled = _autoplay.enabled;
+    final removed = _queue.removeAt(index);
     _emitQueue();
 
     if (_queue.isEmpty) {
       if (wasCurrent) {
+        if (autoplayEnabled && removed != null) {
+          final filled = await _refillUpcomingFromCurrent(removed);
+          if (filled) {
+            final song = _queue.currentSong;
+            if (song != null) {
+              await _startSong(song, play: wasPlaying, path: 'autoplay');
+            }
+          }
+          return;
+        }
         await stop();
         _emitQueueEnded();
       }
@@ -295,6 +296,7 @@ class AudioPlayerService {
         await _startSong(song, play: wasPlaying, path: 'queue-edit');
       }
     }
+    await _ensureUpcomingRefilled();
   }
 
   /// Moves an entry, keeping the same song current.
@@ -307,7 +309,7 @@ class AudioPlayerService {
   Future<void> jumpTo(int index) async {
     if (index == _queue.currentIndex) return;
     _consecutiveFailures = 0;
-    _recordSkipFeedback(_currentSong);
+    _recordPlaybackProgress(_currentSong);
     final song = _queue.jumpTo(index);
     if (song == null) return;
     _emitQueue();
@@ -316,11 +318,48 @@ class AudioPlayerService {
 
   /// Removes everything after the current song without stopping playback.
   ///
-  /// Autoplay refills from its continuation token the next time playback
-  /// reaches the end of the queue.
+  /// When autoplay is on the current song immediately becomes the new original
+  /// seed and a fresh batch is fetched in the background while the queue shows
+  /// a loading row.
   Future<void> clearUpcoming() async {
     _queue.clearUpcoming();
+    final current = _queue.currentSong;
+    if (!_autoplay.enabled || current == null) {
+      _emitQueue();
+      return;
+    }
+    _setPreparing(true);
     _emitQueue();
+    try {
+      final filled = await _autoplay.refillFromSeed(current);
+      if (_disposed) return;
+      if (filled) _emitQueue();
+    } finally {
+      _setPreparing(false);
+    }
+  }
+
+  /// If the queue after the current song is empty, refill from the current
+  /// song as the new original seed while autoplay is on.
+  Future<void> _ensureUpcomingRefilled() async {
+    if (!_autoplay.enabled) return;
+    final current = _queue.currentSong;
+    if (current == null) return;
+    if (_queue.currentIndex < _queue.length - 1) return;
+    await _refillUpcomingFromCurrent(current);
+  }
+
+  Future<bool> _refillUpcomingFromCurrent(Song seed) async {
+    if (!_autoplay.enabled) return false;
+    _setPreparing(true);
+    try {
+      final filled = await _autoplay.refillFromSeed(seed);
+      if (_disposed) return false;
+      if (filled) _emitQueue();
+      return filled;
+    } finally {
+      _setPreparing(false);
+    }
   }
 
   /// Re-inserts a song removed from the queue, used by the Undo action.
@@ -386,7 +425,7 @@ class AudioPlayerService {
   /// teardown runs only when autoplay is off and the queue truly ended.
   Future<void> next() async {
     _consecutiveFailures = 0;
-    _recordSkipFeedback(_currentSong);
+    _recordPlaybackProgress(_currentSong);
     final song = _queue.next();
     _emitQueue();
     if (song != null) {
@@ -409,12 +448,13 @@ class AudioPlayerService {
   /// empty state while it is waiting.
   Future<void> _advanceWithAutoplay() async {
     _setPreparing(true);
+    final hadCurrent = _queue.currentSong != null;
     try {
       final filled = await _autoplay.ensureNext();
       if (_disposed) return;
 
       if (filled) {
-        final song = _queue.next();
+        final song = hadCurrent ? _queue.next() : _queue.currentSong;
         _emitQueue();
         if (song != null) {
           await _startSong(song, path: 'autoplay');
@@ -590,13 +630,10 @@ class AudioPlayerService {
     }
   }
 
-  /// Reports a user skip under 20 seconds to autoplay's session feedback.
-  void _recordSkipFeedback(Song? song) {
+  /// Reports how long the current song played to autoplay's random walk.
+  void _recordPlaybackProgress(Song? song) {
     if (song == null || !_autoplay.enabled) return;
-    final position = _player.position;
-    if (position < RadioAutoplay.skipThreshold) {
-      _autoplay.recordSkip(song, played: position);
-    }
+    _autoplay.recordPlayed(song, played: _player.position);
   }
 
   void _recordPlayback(Song song) {

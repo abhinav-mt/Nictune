@@ -444,6 +444,38 @@ ContentLanguage? voteLanguageForSongs(
   return winners.length == 1 ? winners.single : null;
 }
 
+const Map<ContentLanguage, List<String>> _lightLanguageKeywords = {
+  ContentLanguage.malayalam: ['malayalam', 'mollywood'],
+  ContentLanguage.tamil: ['tamil', 'kollywood'],
+  ContentLanguage.hindi: ['hindi', 'bollywood', 't-series', 'zee music'],
+  ContentLanguage.telugu: ['telugu', 'tollywood'],
+  ContentLanguage.kannada: ['kannada'],
+  ContentLanguage.english: [],
+};
+
+/// Light autoplay language filter.
+///
+/// Returns a reason only when [song] positively shows a language other than
+/// [language] in its title or channel: another language's script, or an
+/// explicit other-language keyword (Tamil, Telugu, Kannada, Hindi, Bollywood,
+/// Kollywood, Tollywood, T-Series, Zee Music, ...). Songs with no language
+/// signal are never dropped here.
+String? lightLanguageDropReason(Song song, ContentLanguage language) {
+  final text = '${song.title} ${song.artist}';
+  for (final entry in _languageScripts.entries) {
+    if (entry.key == language) continue;
+    if (entry.value.hasMatch(text)) return '${entry.key.queryName} script';
+  }
+  final lower = text.toLowerCase();
+  for (final entry in _lightLanguageKeywords.entries) {
+    if (entry.key == language) continue;
+    for (final keyword in entry.value) {
+      if (lower.contains(keyword)) return 'keyword "$keyword"';
+    }
+  }
+  return null;
+}
+
 /// Maps a stored/displayed language name (e.g. `Malayalam`) back to its enum.
 ContentLanguage? contentLanguageFromName(String? name) {
   if (name == null) return null;

@@ -9,11 +9,14 @@ import 'package:just_audio/just_audio.dart' as just_audio;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' as yt;
 
 import 'package:nictune/data/audio/audio_service.dart';
+import 'package:nictune/data/audio/radio_autoplay.dart';
 import 'package:nictune/data/youtube/visionos_client.dart';
 import 'package:nictune/data/youtube/youtube_audio_source.dart';
 import 'package:nictune/data/youtube/youtube_exceptions.dart';
 import 'package:nictune/data/youtube/youtube_service.dart';
+import 'package:nictune/data/youtube/ytmusic_radio_client.dart';
 import 'package:nictune/domain/models/app_settings.dart';
+import 'package:nictune/domain/models/content_language.dart';
 import 'package:nictune/domain/models/song.dart';
 
 import 'support/mp4_fixture.dart';
@@ -239,7 +242,12 @@ class _FakePlayer extends just_audio.AudioPlayer {
 }
 
 class _Harness {
-  _Harness({http.BaseClient? googlevideoClient, Uint8List? mediaOverride}) {
+  _Harness({
+    http.BaseClient? googlevideoClient,
+    Uint8List? mediaOverride,
+    RadioPageFetcher? fetchRadioPage,
+    ContentLanguageLoader? loadContentLanguage,
+  }) {
     media = mediaOverride ?? mp4Fixture(64 * 1024);
     manifestHandler = (videoId, client) async =>
         yt.StreamManifest([_streamInfo(videoId, media.length)]);
@@ -267,6 +275,9 @@ class _Harness {
       youtubeService: service,
       player: player,
       onPlaybackStarted: (song) async => started.add(song.id),
+      fetchRadioPage: fetchRadioPage,
+      loadContentLanguage:
+          loadContentLanguage ?? () async => ContentLanguage.malayalam,
     );
   }
 
@@ -783,6 +794,65 @@ void main() {
       expect(harness.player.sources, hasLength(1));
       expect(harness.player.playCalls, 1);
       expect(harness.player.position, const Duration(seconds: 42));
+    },
+    timeout: const Timeout(Duration(seconds: 15)),
+  );
+
+  test(
+    'clear queue immediately refills from the current song as the new seed',
+    () async {
+      final seeds = <String>[];
+      final harness = _Harness(
+        fetchRadioPage: (seed, {continuation}) async {
+          seeds.add(seed.id);
+          final prefix = seeds.length == 1 ? 'a' : 'b';
+          return RadioPage(
+            songs: List.generate(
+              12,
+              (i) => Song(
+                id: '$prefix${i.toString().padLeft(10, '0')}',
+                title: 'Malayalam Radio $i',
+                artist: 'Artist $i',
+                thumbnailUrl: '',
+                duration: const Duration(minutes: 3),
+              ),
+            ),
+          );
+        },
+      );
+      addTearDown(harness.dispose);
+      final preparing = <bool>[];
+      final preparingSub = harness.audio.preparingStream.listen(
+        preparing.add,
+      );
+      addTearDown(preparingSub.cancel);
+
+      await harness.audio.playSong(_songA, autoplayRelated: true);
+      await _waitFor(() => harness.started.contains(_songA.id));
+      await _waitFor(
+        () => harness.audio.queueSnapshot.queue.length > 1,
+        reason: 'initial autoplay refill',
+      );
+      expect(seeds.first, _songA.id);
+
+      final nextSong = harness.audio.queueSnapshot.queue[1];
+      await harness.audio.jumpTo(1);
+      await _waitFor(
+        () => harness.started.contains(nextSong.id),
+        reason: 'jump to first autoplay song',
+      );
+
+      await harness.audio.clearUpcoming();
+      await _waitFor(
+        () =>
+            harness.audio.queueSnapshot.currentSong?.id == nextSong.id &&
+            harness.audio.queueSnapshot.queue.length > 2,
+        reason: 'clear queue refills after the current song',
+      );
+
+      expect(seeds.last, nextSong.id);
+      expect(preparing, contains(true));
+      expect(harness.audio.queueSnapshot.queue[2].id, startsWith('b'));
     },
     timeout: const Timeout(Duration(seconds: 15)),
   );

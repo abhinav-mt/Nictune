@@ -7,7 +7,6 @@ import '../../data/audio/audio_service.dart';
 import '../../data/audio/playback_queue.dart';
 import '../../data/youtube/youtube_exceptions.dart';
 import '../../domain/models/song.dart';
-import '../../domain/repositories/history_repository.dart';
 import 'history_providers.dart';
 import 'storage_providers.dart';
 import 'youtube_providers.dart';
@@ -23,21 +22,13 @@ final audioPlayerServiceProvider = Provider<AudioPlayerService>((ref) {
     }
   }
 
-  Future<Map<String, DateTime>> Function()? loadRecentPlayTimes;
-  final historyRepository = ref.read(historyRepositoryProvider);
-  if (historyRepository case RecentPlayTimes source) {
-    loadRecentPlayTimes = source.getRecentPlayTimes;
-  }
   final youtubeService = ref.watch(youtubeServiceProvider);
   final settingsRepository = ref.read(settingsRepositoryProvider);
   final service = AudioPlayerService(
     youtubeService: youtubeService,
     onPlaybackStarted: recordPlayback,
-    loadRecentPlayTimes: loadRecentPlayTimes,
-    channelLearner: ref.watch(channelLanguageLearnerProvider),
     loadContentLanguage: () async =>
         (await settingsRepository.getSettings()).contentLanguage,
-    fetchVideoMetadata: youtubeService.fetchVideoMetadata,
   );
   ref.onDispose(() => unawaited(service.dispose()));
   return service;

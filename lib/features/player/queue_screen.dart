@@ -26,19 +26,27 @@ class QueueScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     // Position ticks fire many times per second; only queue/transport changes
     // should rebuild this screen.
-    final (song, queue, currentIndex, shuffle, repeatMode, autoplayIds) =
-        ref.watch(
-          playerProvider.select(
-            (player) => (
-              player.song,
-              player.queue,
-              player.currentIndex,
-              player.shuffle,
-              player.repeatMode,
-              player.autoplayIds,
-            ),
-          ),
-        );
+    final (
+      song,
+      queue,
+      currentIndex,
+      shuffle,
+      repeatMode,
+      autoplayIds,
+      preparing,
+    ) = ref.watch(
+      playerProvider.select(
+        (player) => (
+          player.song,
+          player.queue,
+          player.currentIndex,
+          player.shuffle,
+          player.repeatMode,
+          player.autoplayIds,
+          player.preparing,
+        ),
+      ),
+    );
     final upcomingStart = currentIndex + 1;
     final upcoming =
         song != null && upcomingStart >= 0 && upcomingStart <= queue.length
@@ -167,7 +175,9 @@ class QueueScreen extends ConsumerWidget {
                           ),
                           Expanded(
                             child: upcoming.isEmpty
-                                ? const _EmptyUpcoming()
+                                ? (preparing
+                                      ? const _LoadingUpcoming()
+                                      : const _EmptyUpcoming())
                                 : _UpcomingList(
                                     songs: upcoming,
                                     nextUpStart: upcomingStart,
@@ -619,6 +629,35 @@ class _EmptyQueue extends StatelessWidget {
             'queued up next.',
             textAlign: TextAlign.center,
             style: textTheme.bodyMedium,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LoadingUpcoming extends StatelessWidget {
+  const _LoadingUpcoming();
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
+      child: Row(
+        children: [
+          const SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Finding similar songs…',
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                color: AppColors.textSecondary,
+              ),
+            ),
           ),
         ],
       ),

@@ -1,11 +1,8 @@
 import 'dart:async';
 import 'dart:math';
 
-import '../../core/utils/debug_log.dart';
 import '../../domain/models/content_language.dart';
 import '../../domain/models/song.dart';
-import '../audio/radio_language_guard.dart';
-import '../storage/channel_language_learner.dart';
 import 'radio_grouping.dart';
 import 'song_filters.dart';
 
@@ -39,22 +36,13 @@ class RadioService {
     required RadioSource source,
     Random? random,
     int batchSize = 15,
-    ChannelLanguageLearner? channelLearner,
-    Future<ContentLanguage> Function()? loadContentLanguage,
-    ContentLanguage defaultLanguage = ContentLanguage.malayalam,
   }) : _source = source,
        _random = random ?? Random(),
-       _batchSize = batchSize,
-       _channelLearner = channelLearner,
-       _loadContentLanguage = loadContentLanguage,
-       _defaultLanguage = defaultLanguage;
+       _batchSize = batchSize;
 
   final RadioSource _source;
   final Random _random;
   final int _batchSize;
-  final ChannelLanguageLearner? _channelLearner;
-  final Future<ContentLanguage> Function()? _loadContentLanguage;
-  final ContentLanguage _defaultLanguage;
 
   /// Fetches a cleaned, diversified radio batch for [seed].
   ///
@@ -67,12 +55,6 @@ class RadioService {
     Set<String> avoidGroupKeys = const {},
   }) async {
     final plan = RadioQueryPlan.fromSeed(seed);
-    final learner = _channelLearner;
-    if (learner != null) {
-      try {
-        await learner.ensureLoaded();
-      } catch (_) {}
-    }
 
     // Fetch every source in parallel. A failing source contributes nothing.
     final sources = await Future.wait<List<Song>>([
@@ -81,45 +63,6 @@ class RadioService {
       for (final query in plan.queries) _safe(() => _source.search(query)),
     ]);
 
-    // Learn channel language signals from everything the radio returned.
-    if (learner != null) {
-      for (final source in sources) {
-        for (final song in source) {
-          learner.observe(song);
-        }
-      }
-    }
-
-    // Seed language resolution order: metadata, first radio batch vote, then
-    // the user's contentLanguage setting (default Malayalam).
-    final seedLanguage = contentLanguageFromName(plan.language);
-    final voteBatch = _firstNonEmptySource(sources);
-    ContentLanguage? resolvedLanguage = seedLanguage;
-    var languageStep = 'seed-metadata';
-    if (resolvedLanguage == null) {
-      resolvedLanguage = voteLanguageForSongs(
-        voteBatch,
-        channelLanguages: learner,
-      );
-      languageStep = 'batch-vote';
-    }
-    if (resolvedLanguage == null) {
-      var fallback = _defaultLanguage;
-      final languageLoader = _loadContentLanguage;
-      if (languageLoader != null) {
-        try {
-          fallback = await languageLoader();
-        } catch (_) {}
-      }
-      resolvedLanguage = fallback;
-      languageStep = 'settings-default';
-    }
-    final language = resolvedLanguage.displayName;
-    debugLog(
-      '[RadioLanguageGuard] seedLanguage seed=${seed.id} '
-      'language=$language step=$languageStep voteBatch=${voteBatch.length}',
-    );
-
     var batch = buildRadioBatch(
       sources: sources,
       seed: seed,
@@ -127,8 +70,6 @@ class RadioService {
       avoidGroupKeys: avoidGroupKeys,
       limit: _batchSize,
       random: _random,
-      stationLanguage: language,
-      channelLanguages: learner,
     );
 
     // If the recent-group filter removed everything, allow those groups again
@@ -141,8 +82,6 @@ class RadioService {
         avoidGroupKeys: const {},
         limit: _batchSize,
         random: _random,
-        stationLanguage: language,
-        channelLanguages: learner,
       );
     }
 
@@ -150,11 +89,6 @@ class RadioService {
     // this never clears the current song or stops playback by itself.
     if (batch.isEmpty) {
       final trending = await _safe(() => _source.getTrending());
-      if (learner != null) {
-        for (final song in trending) {
-          learner.observe(song);
-        }
-      }
       batch = buildRadioBatch(
         sources: [trending],
         seed: seed,
@@ -162,8 +96,6 @@ class RadioService {
         avoidGroupKeys: const {},
         limit: _batchSize,
         random: _random,
-        stationLanguage: language,
-        channelLanguages: learner,
       );
     }
 
@@ -178,12 +110,6 @@ class RadioService {
     }
   }
 
-  List<Song> _firstNonEmptySource(List<List<Song>> sources) {
-    for (final source in sources) {
-      if (source.isNotEmpty) return source;
-    }
-    return const [];
-  }
 }
 
 /// The searches inferred from a seed's metadata.
@@ -296,35 +222,15 @@ List<Song> buildRadioBatch({
   Set<String> avoidGroupKeys = const {},
   int limit = 15,
   Random? random,
-  String? stationLanguage,
-  ChannelLanguageLookup? channelLanguages,
 }) {
   final rng = random ?? Random();
-  final language = contentLanguageFromName(stationLanguage);
-  if (language == null) {
-    // Radio batches never run without a language; default matches the
-    // settings default when a caller bypasses the session resolver.
-    RadioLanguageGuard.logSkipped(
-      'legacy-station-language-unknown',
-      batchLabel: 'legacy',
-    );
-  }
-  final guardLanguage = language ?? ContentLanguage.malayalam;
   final seenIds = <String>{seed.id, ...excludeIds};
   final seenTitles = <String>{normalizeSongTitle(seed.title)};
   final cleaned = <List<Song>>[];
 
   for (final source in sources) {
-    // Strict guard on every legacy source (mix, related, search, trending)
-    // before dedupe/shuffle so original YouTube ranks stay meaningful.
-    final guarded = RadioLanguageGuard.apply(
-      source,
-      guardLanguage,
-      batchLabel: 'legacy',
-      channelLanguages: channelLanguages,
-    ).kept;
     final songs = <Song>[];
-    for (final song in guarded) {
+    for (final song in source) {
       if (!seenIds.add(song.id)) continue;
       if (!isRadioSong(song)) continue;
 
@@ -336,18 +242,11 @@ List<Song> buildRadioBatch({
     cleaned.add(songs);
   }
 
-  final diversified = _diversify(
+  return _diversify(
     sources: cleaned,
     avoidGroupKeys: avoidGroupKeys,
     limit: limit,
   );
-  // Final right-before-append check shared by every legacy/trending path.
-  return RadioLanguageGuard.finalCheck(
-    diversified,
-    guardLanguage,
-    channelLanguages: channelLanguages,
-    batchLabel: 'legacy-append',
-  ).kept;
 }
 
 List<Song> _diversify({

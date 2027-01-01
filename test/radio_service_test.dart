@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:nictune/data/youtube/radio_service.dart';
 import 'package:nictune/data/youtube/song_filters.dart';
-import 'package:nictune/domain/models/content_language.dart';
 import 'package:nictune/domain/models/song.dart';
 
 Song _song(
@@ -185,77 +184,20 @@ void main() {
       expect(batch.map((song) => song.id), ['trend']);
     });
 
-    test('trending fallback runs the same language guard', () async {
-      final seed = _song('seed', 'Malayalam Seed', artist: 'Seed Artist');
-      final source = _FakeRadioSource(
-        failAll: true,
-        trending: [
-          _song('trend-ta', 'தமிழ் பாடல்', artist: 'Tamil Singer'),
-          _song('trend-ml', 'Malayalam Trending Song', artist: 'ML Singer'),
-        ],
-      );
-      final service = RadioService(source: source, random: Random(1));
-
-      final batch = await service.fetchRadio(seed);
-
-      expect(batch.map((song) => song.id), ['trend-ml']);
-    });
-
-    test('unknown Latin seed uses the contentLanguage setting in legacy radio',
-        () async {
-      final seed = _song('seed', 'Aaromale', artist: 'Unknown Uploader');
-      final source = _FakeRadioSource(
-        mix: [
-          _song('tamil', 'தமிழ் பாடல்', artist: 'Tamil Singer'),
-          _song('malayalam', 'Malayalam Song', artist: 'ML Singer'),
-        ],
-      );
-      final service = RadioService(
-        source: source,
-        random: Random(1),
-        loadContentLanguage: () async => ContentLanguage.tamil,
-      );
-
-      final batch = await service.fetchRadio(seed);
-
-      expect(batch.map((song) => song.id), ['tamil']);
-    });
-
-    test('unknown Latin seed votes across the first radio batch before the '
-        'setting', () async {
-      final seed = _song('seed', 'Aaromale', artist: 'Unknown Uploader');
-      final source = _FakeRadioSource(
-        mix: [
-          _song('ml1', 'Malayalam Song One', artist: 'ML One'),
-          _song('ml2', 'Mollywood Hit Two', artist: 'ML Two'),
-          _song('tamil', 'Tamil Song', artist: 'Tamil Singer'),
-        ],
-      );
-      final service = RadioService(
-        source: source,
-        random: Random(1),
-        loadContentLanguage: () async => ContentLanguage.tamil,
-      );
-
-      final batch = await service.fetchRadio(seed);
-
-      expect(batch.map((song) => song.id), unorderedEquals(['ml1', 'ml2']));
-    });
-
-    test('strict guard applies to mix, related and search fallbacks', () async {
+    test('legacy fallback leaves language filtering to autoplay', () async {
       final seed = _song('seed', 'Malayalam Seed', artist: 'Seed Artist');
       final source = _FakeRadioSource(
         mix: [
-          _song('mix-ml', 'Malayalam Melody Song', artist: 'Mix Artist'),
-          _song('mix-ta', 'தமிழ் பாடல்', artist: 'Mix Artist'),
+          _song('mix-ml', 'Malayalam Melody Song', artist: 'Mix ML'),
+          _song('mix-ta', 'தமிழ் பாடல்', artist: 'Mix TA'),
         ],
         related: [
-          _song('rel-ml', 'Malayalam Related Song', artist: 'Related Artist'),
+          _song('rel-ml', 'Malayalam Related Song', artist: 'Related ML'),
           _song('rel-hi', 'Bollywood Song', artist: 'T-Series'),
         ],
         searchResults: [
-          _song('search-ml', 'Mollywood Search Song', artist: 'Search Artist'),
-          _song('search-ta', 'Tamil Search Song', artist: 'Search Artist'),
+          _song('search-ml', 'Mollywood Search Song', artist: 'Search ML'),
+          _song('search-ta', 'Tamil Search Song', artist: 'Search TA'),
         ],
       );
       final service = RadioService(source: source, random: Random(2));
@@ -263,8 +205,17 @@ void main() {
       final batch = await service.fetchRadio(seed);
       final ids = batch.map((song) => song.id).toSet();
 
-      expect(ids, containsAll(['mix-ml', 'rel-ml', 'search-ml']));
-      expect(ids.intersection({'mix-ta', 'rel-hi', 'search-ta'}), isEmpty);
+      expect(
+        ids,
+        containsAll([
+          'mix-ml',
+          'mix-ta',
+          'rel-ml',
+          'rel-hi',
+          'search-ml',
+          'search-ta',
+        ]),
+      );
     });
   });
 
